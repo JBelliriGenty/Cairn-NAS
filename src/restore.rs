@@ -17,6 +17,7 @@ pub(crate) const FR: &[(&str, &str)] = &[
     ("too large to download (over {} GiB): restore it instead", "trop gros pour un téléchargement (plus de {} Gio) : restaurez-le plutôt"),
     ("clone refused (existing parent dataset of the same pool + simple name)", "clone refusé (dataset parent existant du même pool + nom simple)"),
     ("a newer snapshot has clones ({}): a rollback would need -R, refused", "un snapshot plus récent a des clones ({}) : il faudrait -R, refusé"),
+    ("newer snapshots are held ({}): the rollback would fail after destroying the others, release them first (zfs release)", "des snapshots plus récents sont sous verrou ({}) : le retour échouerait après avoir détruit les autres, levez d'abord les verrous (zfs release)"),
     ("refused while a replication or an iSCSI export uses it: {}", "refusé tant qu'une réplication ou un export iSCSI l'utilise : {}"),
 ];
 
@@ -186,21 +187,23 @@ fn clone_argv(a: &Value, rows: &[Zrow], snaps: &[String]) -> Result<Vec<String>,
     Ok(vec!["zfs".into(), "clone".into(), snap.into(), new.into()])
 }
 
-/// Validated `zfs rollback` from `zfs list -Hp -t snapshot -o name,createtxg,clones -d 1 <dataset>`:
+/// Validated `zfs rollback` from `zfs list -Hp -t snapshot -o name,createtxg,clones,userrefs -d 1 <dataset>`:
 /// the dataset name retyped, newer snapshots destroyed with -r, never -R
 /// (clones), refused while a replication or an iSCSI export uses the dataset.
+/// A newer snapshot under a `zfs hold` is refused here: zfs itself fails on it
+/// ("dataset is busy"), but only after destroying the newer ones without a hold.
 fn rollback_argv(a: &Value, listing: &str, state: &Value, replicated: &[String]) -> Result<Vec<String>, String> {
     let snap = a["snapshot"].as_str().unwrap_or("");
     let ds = snap.split_once('@').map_or("", |x| x.0);
-    let snaps: Vec<(&str, u64, &str)> = listing.lines().filter_map(|l| {
+    let snaps: Vec<(&str, u64, &str, bool)> = listing.lines().filter_map(|l| {
         let f: Vec<&str> = l.split('\t').collect();
-        Some((*f.first()?, f.get(1)?.parse().ok()?, f.get(2).copied().unwrap_or("")))
+        Some((*f.first()?, f.get(1)?.parse().ok()?, f.get(2).copied().unwrap_or(""), f.get(3).is_none_or(|n| *n != "0")))
     }).collect();
-    let Some(&(_, txg, _)) = snaps.iter().find(|s| s.0 == snap) else { return Err("unknown snapshot".into()) };
+    let Some(&(_, txg, ..)) = snaps.iter().find(|s| s.0 == snap) else { return Err("unknown snapshot".into()) };
     if a["confirm"].as_str() != Some(ds) {
         return Err("confirmation: type the full name again".into());
     }
-    let newer: Vec<&(&str, u64, &str)> = snaps.iter().filter(|s| s.1 > txg).collect();
+    let newer: Vec<&(&str, u64, &str, bool)> = snaps.iter().filter(|s| s.1 > txg).collect();
     let cloned: Vec<&str> = newer.iter().map(|s| s.2).filter(|c| !c.is_empty() && *c != "-").collect();
     if !cloned.is_empty() {
         return Err(format!("a newer snapshot has clones ({}): a rollback would need -R, refused", cloned.join(", ")));
@@ -218,6 +221,11 @@ fn rollback_argv(a: &Value, listing: &str, state: &Value, replicated: &[String])
     used.extend(state["iscsi"].as_object().into_iter().flatten().filter(|(z, _)| *z == ds).map(|(z, _)| format!("iscsi:{z}")));
     if !used.is_empty() {
         return Err(format!("refused while a replication or an iSCSI export uses it: {}", used.join(", ")));
+    }
+    let held: Vec<&str> = newer.iter().filter(|s| s.3).filter_map(|s| Some(s.0.split_once('@')?.1)).collect();
+    if !held.is_empty() {
+        let more = if held.len() > 3 { ", …" } else { "" };
+        return Err(format!("newer snapshots are held ({}{more}): the rollback would fail after destroying the others, release them first (zfs release)", held[..held.len().min(3)].join(", ")));
     }
     let mut argv = vec!["zfs".to_string(), "rollback".into()];
     if !newer.is_empty() {
@@ -244,7 +252,7 @@ pub(crate) fn manage_op(cfg: &Config, a: &Value, state: &Value) -> Result<String
             if !is_dataset(&pools(), &ds) {
                 return Err("unknown snapshot".into());
             }
-            let listing = cmd(&["zfs", "list", "-Hp", "-t", "snapshot", "-o", "name,createtxg,clones", "-d", "1", &ds]);
+            let listing = cmd(&["zfs", "list", "-Hp", "-t", "snapshot", "-o", "name,createtxg,clones,userrefs", "-d", "1", &ds]);
             let replicated: Vec<String> = cfg.replication.iter().map(|r| r.dataset.clone()).collect();
             rollback_argv(a, &listing, state, &replicated)?
         }
@@ -325,24 +333,36 @@ mod tests {
 
     #[test]
     fn rollbacks() {
-        let list = "tank/docs@a\t100\t\ntank/docs@b\t200\t\ntank/docs@c\t300\t\n";
+        let list = "tank/docs@a\t100\t-\t0\ntank/docs@b\t200\t-\t0\ntank/docs@c\t300\t-\t0\n";
         let st = json!({});
         let rb = |a: Value, l: &str, st: &Value, r: &[String]| rollback_argv(&a, l, st, r);
         assert_eq!(rb(json!({"snapshot": "tank/docs@c", "confirm": "tank/docs"}), list, &st, &[]).unwrap(), ["zfs", "rollback", "tank/docs@c"]);
         assert_eq!(rb(json!({"snapshot": "tank/docs@a", "confirm": "tank/docs"}), list, &st, &[]).unwrap(), ["zfs", "rollback", "-r", "tank/docs@a"]);
         assert_eq!(rb(json!({"snapshot": "tank/docs@a", "confirm": "tank"}), list, &st, &[]).unwrap_err(), "confirmation: type the full name again");
         assert_eq!(rb(json!({"snapshot": "tank/docs@z", "confirm": "tank/docs"}), list, &st, &[]).unwrap_err(), "unknown snapshot");
-        let cloned = "tank/docs@a\t100\t\ntank/docs@b\t200\ttank/b-copy\n";
+        let cloned = "tank/docs@a\t100\t-\t0\ntank/docs@b\t200\ttank/b-copy\t0\n";
         assert!(rb(json!({"snapshot": "tank/docs@a", "confirm": "tank/docs"}), cloned, &st, &[]).unwrap_err().contains("-R"));
         // A clone of the target itself survives a rollback to it.
         assert!(rb(json!({"snapshot": "tank/docs@b", "confirm": "tank/docs"}), cloned, &st, &[]).is_ok());
-        let repl = json!({"repl_allow": {"192.168.10.40": {"datasets": ["tank"]}}});
-        assert!(rb(json!({"snapshot": "tank/docs@c", "confirm": "tank/docs"}), list, &repl, &[]).unwrap_err().contains("repl:192.168.10.40"));
+        // Holds: refused when a newer snapshot has one, not for the target itself.
+        let held = "tank/docs@a\t100\t-\t0\ntank/docs@b\t200\t-\t1\ntank/docs@c\t300\t-\t0\n";
+        let e = rb(json!({"snapshot": "tank/docs@a", "confirm": "tank/docs"}), held, &st, &[]).unwrap_err();
+        assert!(e.contains("held (b)") && tr("fr", &e).contains("sous verrou (b)"), "{e}");
+        assert!(rb(json!({"snapshot": "tank/docs@b", "confirm": "tank/docs"}), held, &st, &[]).is_ok());
+        assert!(rb(json!({"snapshot": "tank/docs@c", "confirm": "tank/docs"}), held, &st, &[]).is_ok());
+        let many: String = (0..6).map(|i| format!("tank/docs@s{i}\t{i}\t-\t1\n")).collect();
+        assert!(rb(json!({"snapshot": "tank/docs@s0", "confirm": "tank/docs"}), &many, &st, &[]).unwrap_err().contains("held (s1, s2, s3, …)"));
+        // The hold count missing from the listing: refused, never taken for "no hold".
+        assert!(rb(json!({"snapshot": "tank/docs@a", "confirm": "tank/docs"}), "tank/docs@a\t100\t-\ntank/docs@b\t200\t-\n", &st, &[]).is_err());
+        let repl = json!({"repl_allow": {"192.0.2.40": {"datasets": ["tank"]}}});
+        assert!(rb(json!({"snapshot": "tank/docs@c", "confirm": "tank/docs"}), list, &repl, &[]).unwrap_err().contains("repl:192.0.2.40"));
         assert!(rb(json!({"snapshot": "tank/docs@c", "confirm": "tank/docs"}), list, &st, &["tank/docs".into()]).is_err());
+        // A send may hold snapshots itself: a replicated dataset is never told to release them.
+        assert!(rb(json!({"snapshot": "tank/docs@a", "confirm": "tank/docs"}), held, &repl, &[]).unwrap_err().contains("repl:"));
         assert!(rb(json!({"snapshot": "tank/docs@c", "confirm": "tank/docs"}), list, &st, &["tank/doc".into()]).is_ok()); // not a parent
         let pull = json!({"repl_pull": {"tank/docs": {"host": "h", "source": "x"}}});
         assert!(rb(json!({"snapshot": "tank/docs@c", "confirm": "tank/docs"}), list, &pull, &[]).is_err());
-        let vol = "tank/vm@a\t1\t\n";
+        let vol = "tank/vm@a\t1\t-\t0\n";
         let iscsi = json!({"iscsi": {"tank/vm": {"iqn": "x"}}});
         assert!(rb(json!({"snapshot": "tank/vm@a", "confirm": "tank/vm"}), vol, &iscsi, &[]).unwrap_err().contains("iscsi:tank/vm"));
         for (en, fr) in FR {

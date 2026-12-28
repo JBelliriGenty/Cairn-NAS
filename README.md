@@ -74,7 +74,9 @@ one (automatic ones included), then:
 - *Roll the dataset back* (`zfs rollback`): everything written since is
   lost. The dataset name must be typed again and the page lists the newer
   snapshots destroyed with it (`-r`). Refused when a newer snapshot has a
-  clone (that would need `-R`), and while a replication (either side, or a
+  clone (that would need `-R`) or a hold (`zfs hold`: the rollback would fail,
+  but only after destroying the newer snapshots without one; `zfs holds` lists
+  them, `zfs release` lifts them), and while a replication (either side, or a
   replicated parent) or an iSCSI export uses the dataset.
 
 ## Schedules (`features.schedules`)
@@ -278,7 +280,8 @@ page): a dead peer never slows the page. `url` is where this server reaches
 the peer (it must be allowed to: the peer's firewall, and its
 `trusted_proxies` do not matter since the token is enough); `link` is what the
 browser opens, e.g. behind a reverse proxy. A peer unreachable for longer than
-`peer_unreachable_minutes` (15) is alerted; its own problems are not, each
+`peer_unreachable_minutes` (15) is alerted (8 s to connect, 60 s to answer: a
+busy peer is slow, not unreachable); its own problems are not, each
 machine alerts on its own.
 
 A machine selector (under the title) shows any page of a peer, read-only:

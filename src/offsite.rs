@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(repo_url("local", "/backup/restic").unwrap(), "/backup/restic");
         assert!(repo_url("local", "backup").is_err());
         assert!(repo_url("local", "/a/../etc").is_err());
-        assert_eq!(repo_url("sftp", "bk@192.168.10.87:/srv/restic").unwrap(), "sftp:bk@192.168.10.87:/srv/restic");
+        assert_eq!(repo_url("sftp", "bk@192.0.2.87:/srv/restic").unwrap(), "sftp:bk@192.0.2.87:/srv/restic");
         assert!(repo_url("sftp", "bk@host:srv").is_err());
         assert!(repo_url("sftp", "-oProxyCommand=x@h:/p").is_err());
         assert_eq!(repo_url("s3", "https://s3.example.com/bucket/nas").unwrap(), "s3:https://s3.example.com/bucket/nas");

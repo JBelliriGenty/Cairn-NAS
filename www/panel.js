@@ -1628,7 +1628,7 @@ async function rollbackForm(snap) {
     "<p>" + t("Every change made to <b>{name}</b> since {when} is lost: files written, changed or deleted after that go back to how they were. There is no undo.", { name: esc(ds), when: esc(whenS(at)) }) + "</p>" +
     (lost.length ? '<p class="sub">' + tp(lost.length, "{n} newer snapshot is destroyed too:", "{n} newer snapshots are destroyed too:") + "<br>" + lost.slice(0, 12).map(esc).join("<br>") +
       (lost.length > 12 ? "<br>" + t("and {n} more", { n: lost.length - 12 }) : "") + "</p>" : "") +
-    '<p class="sub">' + t("Refused while a replication or an iSCSI export uses it, or when a newer snapshot has a clone. To get back a few files only, browse the snapshot instead.") + "</p>" + confirmName(), t("Roll back"), true);
+    '<p class="sub">' + t("Refused while a replication or an iSCSI export uses it, or when a newer snapshot has a clone or a hold. To get back a few files only, browse the snapshot instead.") + "</p>" + confirmName(), t("Roll back"), true);
   if (fd) mg({ op: "snap_rollback", snapshot: snap, confirm: fd.get("confirm") }, t("{name} rolled back", { name: ds }));
 }
 

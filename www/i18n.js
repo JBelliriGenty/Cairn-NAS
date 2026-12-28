@@ -326,8 +326,8 @@ const DICT = {
       "Tout ce qui a changé dans <b>{name}</b> depuis le {when} est perdu : les fichiers écrits, modifiés ou supprimés depuis reviennent à leur état d'alors. Impossible d'annuler.",
     "{n} newer snapshot is destroyed too:": "{n} snapshot plus récent est aussi détruit :", "{n} newer snapshots are destroyed too:": "{n} snapshots plus récents sont aussi détruits :",
     "and {n} more": "et {n} autres",
-    "Refused while a replication or an iSCSI export uses it, or when a newer snapshot has a clone. To get back a few files only, browse the snapshot instead.":
-      "Refusé tant qu'une réplication ou un export iSCSI l'utilise, ou si un snapshot plus récent a un clone. Pour ne récupérer que quelques fichiers, parcourez plutôt le snapshot.",
+    "Refused while a replication or an iSCSI export uses it, or when a newer snapshot has a clone or a hold. To get back a few files only, browse the snapshot instead.":
+      "Refusé tant qu'une réplication ou un export iSCSI l'utilise, ou si un snapshot plus récent a un clone ou un verrou. Pour ne récupérer que quelques fichiers, parcourez plutôt le snapshot.",
     // schedules (features.schedules)
     "Last self-test": "Dernier autotest", "15 min": "15 min", "hour": "heure", "day": "jour", "week": "semaine", "month": "mois", "{h} h": "{h} h", "all": "toutes",
     "every 15 min": "toutes les 15 min", "hourly": "toutes les heures", "daily": "tous les jours", "weekly": "toutes les semaines", "monthly": "tous les mois",

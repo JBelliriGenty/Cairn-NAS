@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4 (2026-12-28)
+
+- Fix: rolling a dataset back is refused when a newer snapshot is held (`zfs hold`). `zfs rollback -r` failed on it, but only after destroying the newer snapshots without a hold.
+
+## 0.2.3 (2026-12-23)
+
+- Fix: a peer busy with a replication was reported unreachable: its full summary now has 60 s to answer instead of 8. A machine that is off or refuses the connection still fails within 8 s, a hung one after 60 s, and the alert still comes after `peer_unreachable_minutes`.
+
 ## 0.2.2 (2026-11-13)
 
 - Fan speeds on the System view: every hwmon `fanN_input`, plus fans only the ACPI embedded controller knows (`fans` in the config, read-only `ec_sys` offsets).

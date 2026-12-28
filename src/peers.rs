@@ -13,6 +13,12 @@ pub(crate) const FR: &[(&str, &str)] = &[
 ];
 
 const POLL_S: u64 = 30;
+/// A peer busy with a replication answers its full summary slowly (seen: 6 s
+/// idle, 12 s under load, 2026-12-23): slow is not unreachable. A dead one
+/// still fails at the connection (CONNECT_S), a hung one after SUMMARY_S.
+const SUMMARY_S: u64 = 60;
+const CONNECT_S: &str = "8";
+const PAGE_S: u64 = 8;
 
 pub(crate) struct Peer {
     name: String,
@@ -166,17 +172,17 @@ pub(crate) fn problems(cfg: &Config, out: &mut BTreeMap<String, String>) {
 }
 
 fn fetch(p: &Peer) -> Result<Value, String> {
-    parse_summary(&get(p, "/api/summary?full=1", 262144)?)
+    parse_summary(&get(p, "/api/summary?full=1", 262144, SUMMARY_S)?)
 }
 
-/// GET <peer>/<path> with its token, body at most `max` bytes.
-fn get(p: &Peer, path: &str, max: u64) -> Result<String, String> {
+/// GET <peer>/<path> with its token, body at most `max` bytes, in `max_s` seconds.
+fn get(p: &Peer, path: &str, max: u64, max_s: u64) -> Result<String, String> {
     use std::io::Write;
     use std::process::Stdio;
     let url = format!("{}{path}", p.url);
-    let max = max.to_string();
+    let (max, max_s) = (max.to_string(), max_s.to_string());
     let mut child = Command::new("curl")
-        .args(["-fsS", "-m", "8", "--max-filesize", &max, "--proto", "=http,https", "-K", "-", &url])
+        .args(["-fsS", "--connect-timeout", CONNECT_S, "-m", &max_s, "--max-filesize", &max, "--proto", "=http,https", "-K", "-", &url])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("curl: {e}"))?;
     if let Some(mut pipe) = child.stdin.take() {
@@ -195,7 +201,7 @@ pub(crate) fn proxy(cfg: &Config, path: &str, user: &str) -> Result<(String, &'s
     let (name, what) = path.strip_prefix("/api/peer/").and_then(|r| r.split_once('/')).ok_or((404, "not found".to_string()))?;
     let p = cfg.peers.iter().find(|p| p.name == name).ok_or((404, "not found".to_string()))?;
     let ctype = match what { "config" => "application/json", "fast" | "slow" => "text/plain", _ => return Err((404, "not found".into())) };
-    let body = get(p, &format!("/api/{what}"), 16 << 20).map_err(|e| (502, e))?;
+    let body = get(p, &format!("/api/{what}"), 16 << 20, PAGE_S).map_err(|e| (502, e))?;
     if what != "config" {
         return Ok((body, ctype));
     }
@@ -246,6 +252,27 @@ mod tests {
         assert!(parse_summary("<html>").is_err());
         assert!(parse_summary(r#"{"pools":[],"problems":0}"#).is_err());
         assert!(parse_summary(r#"{"pools":{"t":{}},"problems":0}"#).is_err());
+    }
+
+    /// One slow answer: accepted within the limit, refused past it; a closed port fails at once.
+    #[test]
+    fn slow_is_not_dead() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = Peer { name: "b".into(), url: format!("http://{}", l.local_addr().unwrap()), link: String::new(), token: "t".into() };
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut c, _) = l.accept().unwrap();
+                let _ = c.read(&mut [0; 1024]);
+                std::thread::sleep(Duration::from_secs(2));
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        assert_eq!(get(&p, "/x", 100, 10).unwrap(), "ok");
+        assert!(get(&p, "/x", 100, 1).unwrap_err().contains("timed out"));
+        srv.join().unwrap(); // the port is closed now
+        let t = std::time::Instant::now();
+        assert!(get(&p, "/x", 100, 10).is_err() && t.elapsed().as_secs() < 5);
     }
 
     #[test]
